@@ -1,6 +1,47 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 
+// -----------------------------
+// Healthchecks.io 成功通知
+// -----------------------------
+
+async function notifyHealthcheck() {
+  const pingUrl = process.env.HEALTHCHECKS_PING_URL;
+
+  if (!pingUrl) {
+    console.warn(
+      "HEALTHCHECKS_PING_URLが設定されていません"
+    );
+    return;
+  }
+
+  try {
+    const response = await fetch(pingUrl, {
+      method: "GET",
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
+    });
+
+    const result = await response.text();
+
+    if (!response.ok || result.trim() !== "OK") {
+      console.error(
+        "Healthchecks通知失敗:",
+        response.status
+      );
+      return;
+    }
+
+    console.log("Healthchecks成功通知完了");
+  } catch {
+    console.error("Healthchecks通信エラー");
+  }
+}
+
+// -----------------------------
+// Spotify同期API
+// -----------------------------
+
 export async function GET(request: NextRequest) {
   const cronSecret = process.env.CRON_SECRET;
   const authorization = request.headers.get("authorization");
@@ -15,6 +56,7 @@ export async function GET(request: NextRequest) {
   }
 
   // Spotifyトークン取得
+
   const { data: tokenData, error: tokenError } =
     await supabaseAdmin
       .from("spotify_tokens")
@@ -48,6 +90,7 @@ export async function GET(request: NextRequest) {
   const now = Date.now();
 
   // 5分以内に期限切れなら更新
+
   if (expiresAt - now < 5 * 60 * 1000) {
     const clientId = process.env.SPOTIFY_CLIENT_ID;
 
@@ -143,7 +186,10 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  // -----------------------------
   // 最近聴いた曲を最大50件取得
+  // -----------------------------
+
   const recentResponse = await fetch(
     "https://api.spotify.com/v1/me/player/recently-played?limit=50",
     {
@@ -192,7 +238,14 @@ export async function GET(request: NextRequest) {
     })
   );
 
+  // -----------------------------
+  // 取得件数が0件の場合
+  // -----------------------------
+
   if (history.length === 0) {
+    // データが0件でも正常終了として通知
+    await notifyHealthcheck();
+
     return NextResponse.json({
       success: true,
       fetched: 0,
@@ -202,6 +255,7 @@ export async function GET(request: NextRequest) {
   }
 
   // 今回取得した50件内で重複除去
+
   const uniqueHistory = Array.from(
     new Map(
       history.map((item: any) => [
@@ -211,8 +265,10 @@ export async function GET(request: NextRequest) {
     ).values()
   );
 
-  // DB側の UNIQUE(track_id, played_at) に
-  // 重複判定を任せる
+  // -----------------------------
+  // Supabaseへの保存
+  // -----------------------------
+
   const {
     data: insertedRows,
     error: insertError,
@@ -247,6 +303,12 @@ export async function GET(request: NextRequest) {
   console.log(
     `Spotify同期完了: ${savedCount}件追加`
   );
+
+  // -----------------------------
+  // 全処理成功後に監視サービスへ通知
+  // -----------------------------
+
+  await notifyHealthcheck();
 
   return NextResponse.json({
     success: true,
